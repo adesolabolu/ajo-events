@@ -134,10 +134,76 @@
     });
   });
 
-  /* ---------------------------------------------------- group-chat rail drag */
+  /* ---------------------------------------- group-chat rail auto-scroll + drag */
   const rail = $("#notes-rail");
   if (rail) {
+    const firstSet = $(".notes__set", rail);
+    if (firstSet) {
+      // Clone twice so ultra-wide screens and reverse dragging always have cards ready.
+      for (let i = 0; i < 2; i += 1) {
+        const clone = firstSet.cloneNode(true);
+        clone.setAttribute("aria-hidden", "true");
+        rail.appendChild(clone);
+      }
+    }
+
+    const getLoopWidth = () => (firstSet ? firstSet.offsetWidth : 0);
+    const wrapPos = (value, loopWidth) => {
+      if (loopWidth <= 0) return value;
+      let v = value;
+      while (v >= loopWidth) v -= loopWidth;
+      while (v < 0) v += loopWidth;
+      return v;
+    };
+
     let dragging = false, startX = 0, startLeft = 0, moved = 0, pointerId = null;
+    let hovered = false, focused = false, touching = false, resumeTimer = null;
+    let pos = 0, lastTs = 0;
+    const SPEED_PX_PER_SEC = 34;
+
+    const pauseForTouch = () => {
+      touching = true;
+      if (resumeTimer) window.clearTimeout(resumeTimer);
+    };
+    const scheduleTouchResume = () => {
+      if (resumeTimer) window.clearTimeout(resumeTimer);
+      resumeTimer = window.setTimeout(() => {
+        const loopWidth = getLoopWidth();
+        pos = wrapPos(rail.scrollLeft, loopWidth);
+        rail.scrollLeft = pos;
+        touching = false;
+        lastTs = 0;
+      }, 1200);
+    };
+
+    rail.addEventListener("mouseenter", () => { hovered = true; });
+    rail.addEventListener("mouseleave", () => {
+      hovered = false;
+      pos = wrapPos(rail.scrollLeft, getLoopWidth());
+      lastTs = 0;
+    });
+    rail.addEventListener("focusin", () => { focused = true; });
+    rail.addEventListener("focusout", () => {
+      focused = false;
+      pos = wrapPos(rail.scrollLeft, getLoopWidth());
+      lastTs = 0;
+    });
+    rail.addEventListener("touchstart", pauseForTouch, { passive: true });
+    rail.addEventListener("touchend", scheduleTouchResume, { passive: true });
+    rail.addEventListener("touchcancel", scheduleTouchResume, { passive: true });
+
+    rail.addEventListener("scroll", () => {
+      if (!dragging && !touching && !hovered && !focused) return;
+      const loopWidth = getLoopWidth();
+      if (loopWidth <= 0) return;
+      if (rail.scrollLeft >= loopWidth * 1.9) {
+        rail.scrollLeft -= loopWidth;
+      } else if (rail.scrollLeft <= 2 && touching) {
+        rail.scrollLeft += loopWidth;
+      }
+      pos = wrapPos(rail.scrollLeft, loopWidth);
+    }, { passive: true });
+
     rail.addEventListener("pointerdown", (e) => {
       if (e.pointerType !== "mouse" || e.button !== 0) return;
       dragging = true; moved = 0; pointerId = e.pointerId;
@@ -149,12 +215,21 @@
       if (!dragging) return;
       const dx = e.clientX - startX;
       moved = Math.max(moved, Math.abs(dx));
-      rail.scrollLeft = startLeft - dx;
+      const loopWidth = getLoopWidth();
+      let next = startLeft - dx;
+      if (loopWidth > 0) {
+        while (next >= loopWidth * 2) { next -= loopWidth; startLeft -= loopWidth; }
+        while (next < 0) { next += loopWidth; startLeft += loopWidth; }
+      }
+      rail.scrollLeft = next;
+      pos = wrapPos(next, loopWidth);
     });
     const stopDrag = (e) => {
       if (!dragging) return;
       dragging = false;
       rail.classList.remove("is-dragging");
+      pos = wrapPos(rail.scrollLeft, getLoopWidth());
+      lastTs = 0;
       try { rail.releasePointerCapture(e.pointerId); } catch (_) { /* noop */ }
     };
     rail.addEventListener("pointerup", stopDrag);
@@ -163,6 +238,26 @@
     rail.addEventListener("click", (e) => {
       if (moved > 6) { e.preventDefault(); e.stopPropagation(); }
     }, true);
+
+    if (!reduceMotion && firstSet) {
+      const tick = (ts) => {
+        if (!dragging && !hovered && !focused && !touching && !document.hidden) {
+          const loopWidth = getLoopWidth();
+          if (loopWidth > 0) {
+            if (lastTs) {
+              const dt = Math.min(0.05, (ts - lastTs) / 1000);
+              pos = wrapPos(pos + SPEED_PX_PER_SEC * dt, loopWidth);
+              rail.scrollLeft = pos;
+            }
+            lastTs = ts;
+          }
+        } else {
+          lastTs = 0;
+        }
+        window.requestAnimationFrame(tick);
+      };
+      window.requestAnimationFrame(tick);
+    }
   }
 
   /* ------------------------------------------------------------ work filter */
